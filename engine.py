@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from types import MappingProxyType
@@ -19,6 +20,7 @@ from ap2.group import AirPlay2Group
 from windows_audio import Level, MEDIA_ROLES, WindowsAudio
 
 START_LIMIT = 10
+LOW_VOLUME_RESOLUTION = 10.0  # Near zero, reserve roughly ten Windows steps per old gain step.
 RECEIVER_DB = -12.0
 MIN_RECEIVER_DB = -20.0  # Keep non-mute requests above the Xiaomi receivers' mute threshold.
 CABLE_NAME = "CABLE Input (VB-Audio Virtual Cable)"
@@ -66,7 +68,7 @@ class Settings:
         return Settings(hosts, self.ffmpeg, names, limits, ports)
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, require_ffmpeg=True, search_path=True):
         data = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
         hosts = data.get("hosts", [])
         if not isinstance(hosts, list) or not 0 <= len(hosts) <= 8:
@@ -82,9 +84,9 @@ class Settings:
             ffmpeg = path.parent / configured
         else:
             ffmpeg = path.parent / "bin" / "ffmpeg.exe"
-            if not ffmpeg.is_file():
+            if search_path and not ffmpeg.is_file():
                 ffmpeg = Path(shutil.which("ffmpeg.exe") or "ffmpeg.exe")
-        if not ffmpeg.is_file():
+        if require_ffmpeg and not ffmpeg.is_file():
             raise ValueError("未找到支持 DirectShow 的 FFmpeg。请设置 ffmpeg 路径。")
         names = data.get("speaker_names", {})
         if not isinstance(names, dict) or any(not isinstance(name, str) for name in names.values()):
@@ -107,9 +109,20 @@ def find_cable(win):
     return candidates[0]
 
 
+def master_gain(scalar):
+    """Spread quiet gains across more Windows steps, with 100% still at full gain."""
+    return scalar / (1.0 + (LOW_VOLUME_RESOLUTION - 1.0) * (1.0 - scalar))
+
+
+def system_scalar(gain):
+    """Convert a desired gain back to the Windows control position."""
+    return LOW_VOLUME_RESOLUTION * gain / (1.0 + (LOW_VOLUME_RESOLUTION - 1.0) * gain)
+
+
 def startup_level(original, peak_ratio=1.0):
-    ceiling = START_LIMIT / 100 / max(1.0, peak_ratio)
-    return Level(min(original.scalar, ceiling), original.muted)
+    limit = START_LIMIT / 100
+    safe_gain = min(original.scalar, limit / max(1.0, peak_ratio))
+    return Level(min(limit, system_scalar(safe_gain)), original.muted)
 
 
 class SpeakerMix:
@@ -122,7 +135,7 @@ class SpeakerMix:
 
     def startup_peak_ratio(self, receiver_levels):
         # For startup only, budget any increase in receiver gain against the
-        # old -12 dB baseline. Once playing, PCM still tracks the Windows master.
+        # old -12 dB baseline. Once playing, every receiver shares one master gain.
         with self._lock:
             return max((
                 ratio * 10 ** (max(0.0, receiver_levels[host] - RECEIVER_DB) / 20)
@@ -152,7 +165,7 @@ class SpeakerMix:
     def set_master(self, level):
         with self._lock:
             self._master = level
-            scale = 0.0 if level.muted else level.scalar
+            scale = 0.0 if level.muted else master_gain(level.scalar)
             peak = max(self._ratios.values(), default=0.0)
             if scale * peak > 1.0:
                 scale = 1.0 / peak
@@ -169,7 +182,8 @@ class SpeakerMix:
             current[host] = min(1.0, max(0.0, percent / 100))
             # Start from what each speaker is actually playing. When the group
             # was limited, this lets a single drag leave the other speakers alone.
-            self._ratios = {key: gain / master.scalar for key, gain in current.items()}
+            scale = master_gain(master.scalar)
+            self._ratios = {key: gain / scale for key, gain in current.items()}
             self._levels = MappingProxyType(current)
 
 
@@ -374,8 +388,9 @@ class AudioControl:
     """Own Core Audio in a separate apartment; never block the RTP provider."""
     CHECK_INTERVAL = .75
 
-    def __init__(self, cable_id, members, publish, stop):
+    def __init__(self, cable_id, members, publish, stop, *, level_transform=None):
         self.cable_id, self.members, self.publish, self.stop = cable_id, members, publish, stop
+        self.level_transform = level_transform
         self.ready = threading.Event()
         self.quit = threading.Event()
         self.error = self.level = None
@@ -386,6 +401,8 @@ class AudioControl:
 
     def _publish(self, level):
         if not self.quit.is_set() and not self.stop.is_set():
+            if self.level_transform is not None:
+                level = self.level_transform(level)
             self.level = level
             self.publish(level)
             with self._stats_lock:
@@ -472,10 +489,14 @@ class Player:
         self.emit("system-volume", None)
 
     def run(self):
+        from native_capture import NativeCapture
+        from native_preflight import confirm_muted_capture
+        from native_route import NativeRoute, recover_native
+
         group = capture = control = None
         capture_report = None
         issue = None
-        journal = self.state_dir / "restore.json"
+        journal = self.state_dir / "native-restore.json"
         try:
             if self.stop.is_set():
                 return
@@ -483,8 +504,8 @@ class Player:
                 raise RuntimeError("请先搜索当前网络中的音箱。")
             self.check_network()
             with WindowsAudio() as win:
-                recover(win, journal)
-                route = Route(win, journal)
+                recover_native(win, journal)
+                route = NativeRoute(win, journal)
                 try:
                     receiver_levels = {ip: self.settings.receiver_db(ip) for ip in self.settings.hosts}
                     group = AirPlay2Group(
@@ -504,9 +525,32 @@ class Player:
                                 log.warning("%s: %s", m.device["host"], m.last_error)
                         raise RuntimeError(f"仅 {online}/{len(self.settings.hosts)} 台音箱就绪，请检查同一局域网中的音箱。")
 
-                    capture = Capture(self.settings.ffmpeg, self.state_dir / "ffmpeg.log")
-                    route.begin(self.mix.startup_peak_ratio(receiver_levels))
-                    control = AudioControl(route.cable.id, group.members, self.sync_level, self.stop)
+                    capture = NativeCapture(route.endpoint.id, CaptureBuffer())
+                    capture.start()
+                    original = win.level(route.endpoint.id)
+                    initial = route.begin(startup_level(original, self.mix.startup_peak_ratio(receiver_levels)))
+                    confirm_muted_capture(capture, route, self.stop)
+                    if self.stop.is_set():
+                        return
+                    # Reopen to keep all verification PCM out of the AirPlay stream.
+                    capture.close()
+                    capture = NativeCapture(route.endpoint.id, CaptureBuffer())
+                    capture.start()
+
+                    remote_muted = original.muted
+
+                    def speaker_level(level):
+                        nonlocal remote_muted
+                        if not level.muted:
+                            raise RuntimeError("已取消电脑扬声器静音，投放已停止。")
+                        # Preserve an originally muted start. Moving the Windows
+                        # slider during this session opts back into receiver audio.
+                        if level.scalar != initial.scalar:
+                            remote_muted = False
+                        return Level(level.scalar, remote_muted)
+
+                    control = AudioControl(route.endpoint.id, group.members, self.sync_level,
+                                           self.stop, level_transform=speaker_level)
                     control.start()
                     if self.stop.is_set():
                         return
@@ -533,7 +577,7 @@ class Player:
                         if control is not None:
                             control.close()
                     finally:
-                        recover(win, journal)
+                        recover_native(win, journal)
         except Exception as exc:
             issue = str(exc)
             log.exception("Playback stopped")

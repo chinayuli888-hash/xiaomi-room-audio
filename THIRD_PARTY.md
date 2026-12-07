@@ -19,22 +19,19 @@ The copied upstream NOTICE files describe their original projects and can name
 components absent here. This repository does not include upstream executables,
 SF Symbols, fonts, Mbed TLS, Ed25519 C code, or AirFlash capture/PTP code.
 
-## Installed separately
+## Windows 安装包随附组件
 
-- [python-zeroconf / zeroconf](https://pypi.org/project/zeroconf/): **LGPL-2.1-or-later**,
-  used for local IPv4 DNS-SD discovery. Installed via pip from `requirements.txt`;
-  its source and binaries are not vendored in this repository. The upstream
-  [COPYING](https://github.com/python-zeroconf/python-zeroconf/blob/master/COPYING)
-  and distribution notices apply to that separately installed package.
-- [NumPy](https://numpy.org/): BSD-3-Clause, with its distribution's own notices.
-- [cryptography](https://cryptography.io/): Apache-2.0 OR BSD-3-Clause, with its
-  dependency notices.
-- Python and Tk are supplied by the user's installation and keep their own
-  PSF/Tcl/Tk notices.
-- [FFmpeg](https://ffmpeg.org/legal.html) runs as a separate process. Its LGPL/GPL
-  terms depend on the chosen build; no FFmpeg binary is included.
-- [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) is a separately obtained
-  driver, subject to its publisher's terms; it is not included.
+- [zeroconf 0.154.0](https://pypi.org/project/zeroconf/0.154.0/) 采用 LGPL-2.1-or-later，用于当前局域网 DNS-SD。其模块留在安装目录的 `_internal/zeroconf`，可由用户替换。对应源码 `zeroconf-0.154.0.tar.gz` 和构建说明随候选交付。其 SHA-256 为 `830315497af9bbd75924c2218cd3b64f0bde0e808ee316aabb5d9288836c0c43`。
+- [NumPy](https://numpy.org/) 采用 BSD-3-Clause，发行轮子附带的依赖许可一并保留。
+- [cryptography](https://cryptography.io/) 采用 Apache-2.0 或 BSD-3-Clause，发行轮子附带 OpenSSL 等组件的许可。
+- 安装版带 [CPython 3.12.10](https://www.python.org/downloads/release/python-31210/) 和 Tcl/Tk。保留原始 Python Windows 版许可证，包括 Tcl/Tk 和 Microsoft 运行时说明。
+- 安装版保留锁定的 cffi、pycparser、ifaddr 许可及其署名。构建使用有引导程序例外的 [PyInstaller](https://pyinstaller.org/en/stable/license.html) 和采用 zlib/libpng 等许可的 [NSIS](https://nsis.sourceforge.io/License)。
+
+具体版本和 wheel 哈希见 [Windows 依赖锁](requirements-windows-x64.lock)。安装目录的 `third-party-licenses` 保存原始声明。项目和安装器源码使用项目自身的 GPL-3.0-only 许可。
+
+## 音频采集
+
+免驱试用版调用 Windows WASAPI 端点回环。安装包无需获取、捆绑或安装 VB-CABLE 和 FFmpeg。
 
 This is an independent compatibility project, not an official Xiaomi or Apple
 product. Product names identify device/protocol compatibility and grant no

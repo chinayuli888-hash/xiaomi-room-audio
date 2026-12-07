@@ -1,0 +1,12 @@
+﻿小米全屋播放 1.0.0 RC2 免驱试用
+
+小米全屋播放是独立开源兼容工具。项目源码按 GNU GPL 第 3 版许可提供。安装目录包含项目的 LICENSE、NOTICE 以及第三方组件各自的许可。
+
+随包提供的 Python Windows 运行时包含 Microsoft Distributable Code，版权归 Microsoft。继续安装即同意以下仅适用于该 Microsoft 代码的条件：
+
+• 保留 Microsoft 代码中已有的版权、商标和专利声明。
+• 不在应用名称中使用 Microsoft 商标，不暗示 Microsoft 提供或认可应用。
+• 仅向 Microsoft 操作系统、运行时技术或应用平台分发此 Microsoft 代码。
+• 不把此代码纳入恶意、欺骗性或违法的程序。
+
+上述条件适用于 Microsoft 代码。项目及其余组件由各自随附的许可约束。完整条款见 third-party-licenses 中的 CPython-LICENSE.txt。

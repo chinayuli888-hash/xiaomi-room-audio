@@ -2,7 +2,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from engine import CABLE_NAME, RECEIVER_DB, Level, Route, SpeakerMix, SystemVolume, recover, startup_level
+from engine import (CABLE_NAME, RECEIVER_DB, Level, Route, SpeakerMix, SystemVolume,
+                    recover, startup_level, system_scalar)
 from windows_audio import Endpoint
 
 
@@ -40,10 +41,12 @@ class FakeAudio:
 
 
 class SoundSafetyTests(unittest.TestCase):
-    def test_startup_cap_leaves_low_volume_and_mute_intact(self):
+    def test_startup_cap_preserves_silence_and_quiet_gain(self):
         self.assertEqual(startup_level(Level(0.65, False)), Level(0.10, False))
-        self.assertEqual(startup_level(Level(0.04, True)), Level(0.04, True))
-        self.assertEqual(startup_level(Level(0.65, False), peak_ratio=2), Level(0.05, False))
+        self.assertEqual(startup_level(Level(0.0, False)), Level(0.0, False))
+        initial = startup_level(Level(0.005, True))
+        self.assertTrue(initial.muted)
+        self.assertAlmostEqual(initial.scalar, 0.04784689)
 
     def test_rollback_after_partial_switch(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -114,51 +117,80 @@ class SpeakerMixTests(unittest.TestCase):
 
     def test_independent_raise_then_master_volume_scales_all_three(self):
         mix = SpeakerMix(("left", "middle", "right"))
-        mix.set_master(Level(0.10, False))
+        mix.set_master(Level(system_scalar(0.10), False))
         mix.set_speaker_percent("left", 15)
         mix.set_speaker_percent("right", 6)
         self.assert_gains(mix, 0.15, 0.10, 0.06)
-        mix.set_master(Level(0.20, False))
+        mix.set_master(Level(system_scalar(0.20), False))
         self.assert_gains(mix, 0.30, 0.20, 0.12)
-        mix.set_master(Level(0.05, False))
+        mix.set_master(Level(system_scalar(0.05), False))
         self.assert_gains(mix, 0.075, 0.05, 0.03)
 
     def test_raised_receiver_ceiling_preserves_startup_signal_budget(self):
         mix = SpeakerMix(("left", "middle", "right"))
+        mix.restore_ratios({"left": 3.0, "middle": 2.5, "right": 2.5})
         receiver_levels = {"left": 0.0, "middle": RECEIVER_DB, "right": 0.0}
         peak = mix.startup_peak_ratio(receiver_levels)
-        mix.set_master(startup_level(Level(0.45, False), peak))
+        initial = startup_level(Level(0.45, False), peak)
+        self.assertLessEqual(initial.scalar, 0.10)
+        mix.set_master(initial)
         previous_startup_signal = 0.10 * 10 ** (RECEIVER_DB / 20)
         for host, gain in mix.gains().items():
             signal = gain * 10 ** (receiver_levels[host] / 20)
             self.assertLessEqual(signal, previous_startup_signal + 1e-9)
         self.assertAlmostEqual(mix.gains()["left"], previous_startup_signal)
-        mix.set_master(Level(0.01, False))
+        mix.restore_ratios({})
+        mix.set_master(Level(system_scalar(0.01), False))
         self.assert_gains(mix, 0.01, 0.01, 0.01)
         mix.set_speaker_percent("left", 100)
         mix.set_speaker_percent("right", 100)
         self.assert_gains(mix, 1.0, 0.01, 1.0)
 
+    def test_two_point_windows_steps_are_finer_and_keep_all_three_in_proportion(self):
+        mix = SpeakerMix(("left", "middle", "right"))
+        ratios = {"left": 3.0, "middle": 2.5, "right": 1.0}
+        mix.restore_ratios(ratios)
+        start = Level(0.08, False)
+        mix.set_master(start)
+        before = mix.gains()
+        mix.set_master(Level(0.10, False))
+        after = mix.gains()
+        self.assertEqual(mix.snapshot()[0], Level(0.10, False))
+        multiplier = after["left"] / before["left"]
+        self.assertGreater(multiplier, 1.0)
+        self.assertLess(after["left"] - before["left"], 0.01)
+        for host in ratios:
+            self.assertAlmostEqual(after[host], before[host] * multiplier)
+        mix.set_master(start)
+        self.assertEqual(mix.gains(), before)
+        self.assertEqual(mix.ratios(), ratios)
+
+    def test_full_windows_volume_reaches_full_mix_without_losing_balance(self):
+        mix = SpeakerMix(("left", "middle", "right"))
+        mix.restore_ratios({"left": 1.0, "middle": 0.5, "right": 0.0})
+        mix.set_master(Level(1.0, False))
+        self.assert_gains(mix, 1.0, 0.5, 0.0)
+
     def test_group_limit_preserves_ratio_and_drag_at_limit_is_independent(self):
         mix = SpeakerMix(("left", "middle", "right"))
-        mix.set_master(Level(0.4, False))
+        mix.set_master(Level(system_scalar(0.4), False))
         mix.set_speaker_percent("left", 80)
         mix.set_speaker_percent("middle", 20)
-        mix.set_master(Level(0.8, False))
+        mix.set_master(Level(system_scalar(0.8), False))
         self.assert_gains(mix, 1.0, 0.25, 0.5)
         mix.set_speaker_percent("middle", 40)
         self.assert_gains(mix, 1.0, 0.40, 0.5)
-        mix.set_master(Level(0.4, False))
+        mix.set_master(Level(system_scalar(0.4), False))
         self.assert_gains(mix, 0.5, 0.2, 0.25)
 
     def test_mute_and_zero_restore_balance_including_a_silent_speaker(self):
         mix = SpeakerMix(("left", "middle", "right"))
-        mix.set_master(Level(0.1, False))
+        mix.set_master(Level(system_scalar(0.1), False))
         mix.set_speaker_percent("left", 12)
         mix.set_speaker_percent("right", 0)
-        mix.set_master(Level(0.1, True))
+        mix.set_master(Level(system_scalar(0.1), True))
         self.assert_gains(mix, 0, 0, 0)
         mix.set_master(Level(0.0, False))
         self.assert_gains(mix, 0, 0, 0)
-        mix.set_master(Level(0.1, False))
+        mix.set_master(Level(system_scalar(0.1), False))
         self.assert_gains(mix, 0.12, 0.10, 0)

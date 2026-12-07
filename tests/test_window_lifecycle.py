@@ -241,7 +241,8 @@ class WindowLifecycleTests(unittest.TestCase):
         app.launch_scan.assert_not_called()
         self.assertIsNone(app.pending_scan)
         self.assertTrue(app.play.disabled)
-        alert.assert_called_once()
+        alert.assert_not_called()
+        self.assertIn("restore failed", app.status.get())
 
     def test_late_playing_event_after_network_change_cannot_mark_playing(self):
         app = self.app

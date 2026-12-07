@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from device_catalog import DeviceCatalog
 from discovery import Network, Speaker
-from engine import Settings, SpeakerMix
+from engine import Settings, SpeakerMix, system_scalar
 from room_audio import Window
 from speaker_preferences import SpeakerPreferences
 from windows_audio import Level
@@ -207,10 +207,10 @@ class SelectionLifecycleTests(unittest.TestCase):
     def set_unequal_ratios_then_silence(self, muted):
         self.accept()
         self.app.playing = True
-        self.app.mix.set_master(Level(.05, False))
+        self.app.mix.set_master(Level(system_scalar(.05), False))
         self.app.mix.set_speaker_percent(BLACK.host, 7.5)
         self.app.mix.set_speaker_percent(PRO.host, 2.5)
-        self.app.mix.set_master(Level(.05 if muted else 0.0, muted))
+        self.app.mix.set_master(Level(system_scalar(.05) if muted else 0.0, muted))
         self.assertTrue(all(value == 0 for value in self.app.mix.gains().values()))
 
     def assert_ratios_saved(self):

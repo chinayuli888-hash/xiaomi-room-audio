@@ -13,18 +13,15 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 
 from tray import APP_NAME, TrayIcon, show_existing
-from volume_slider import VolumeSlider
 from speaker_preferences import MAX_RATIO, PreferencesError
+from window_layout import (BG, CARD, INK, DIM, FAINT, GREEN, LINE,
+                           SELECTED, MUTED, WARNING, PanelLayout, percent_text)
 
 ROOT = Path(__file__).resolve().parent
 ICON = ROOT / "room_audio.ico"
-BG, CARD, ROW = "#111A22", "#1B2934", "#18242E"
-INK, DIM, FAINT = "#F3F7F9", "#A8B9C6", "#62788A"
-GREEN, GREEN_INK = "#5BE2A8", "#092B20"
-FONT = "Microsoft YaHei UI"
 
 
 def wifi_name():
@@ -40,30 +37,14 @@ def wifi_name():
     match = re.search(r"^[ \t]*SSID[ \t]*:[ \t]*(\S[^\r\n]*)", result.stdout, re.MULTILINE)
     return match.group(1).strip() if match else ""
 
-
-def wifi_icon(parent):
-    mark = tk.Canvas(parent, width=31, height=31, bg=CARD, highlightthickness=0)
-    for box in [(2, 7, 29, 30), (7, 12, 24, 29), (12, 17, 19, 28)]:
-        mark.create_arc(*box, start=46, extent=88, outline=GREEN, width=2, style=tk.ARC)
-    mark.create_oval(14, 23, 17, 26, fill=GREEN, outline="")
-    return mark
-
-
-def speaker_icon(parent):
-    mark = tk.Canvas(parent, width=18, height=22, bg=ROW, highlightthickness=0)
-    mark.create_rectangle(3, 2, 15, 20, outline=FAINT, width=1)
-    mark.create_oval(7, 5, 11, 9, fill=FAINT, outline="")
-    mark.create_oval(6, 11, 12, 17, outline=FAINT, width=1)
-    return mark
-
-
-class Window:
-    def __init__(self, root, settings, state_dir):
+class Window(PanelLayout):
+    def __init__(self, root, settings, state_dir, release_config=None):
         from engine import SpeakerMix
         from device_catalog import DeviceCatalog
         from speaker_preferences import SpeakerPreferences
 
         self.root, self.base_settings, self.state_dir = root, settings, state_dir
+        self.release_config, self.dependencies = release_config, None
         self.settings = settings.for_speakers(())
         self.catalog = DeviceCatalog()
         self.network_info = None
@@ -84,138 +65,27 @@ class Window:
         self.events = SimpleQueue()
         self.player = self.thread = None
         self.tray = None
+        self.commands = None
         self.closing = self.playing = False
         self.refreshing_levels = False
         self.mix = SpeakerMix(())
-        self.rows = {}
+        self.rows, self.card_widgets = {}, {}
+        self.playback_issue = self.discovery_issue = ""
+        self.restore_pending = False
         self.network = tk.StringVar(value="正在识别当前网络…")
         self.count = tk.StringVar()
         self.status = tk.StringVar(value="正在识别当前网络…")
+        self.system_hint = tk.StringVar(value="总音量跟随电脑系统")
         root.title(APP_NAME)
         root.iconbitmap(default=str(ICON))
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.hide_window)
         root.bind("<Control-q>", lambda event: self.exit_app())
+        root.report_callback_exception = self.report_ui_error
 
-        self.configure_styles()
-        main = tk.Frame(root, bg=BG, padx=20, pady=18)
-        main.pack(fill="both", expand=True)
-        network = tk.Frame(main, bg=CARD, padx=13, pady=10)
-        network.pack(fill="x", pady=(0, 11))
-        wifi_icon(network).pack(side="left", padx=(0, 9))
-        tk.Label(network, textvariable=self.network, bg=CARD, fg=INK,
-                 font=(FONT, 10, "bold"), anchor="w", justify="left",
-                 wraplength=220).pack(side="left", fill="x", expand=True)
-        tk.Label(network, textvariable=self.count, bg=CARD, fg=GREEN,
-                 font=(FONT, 10, "bold")).pack(side="right", padx=(8, 0))
-
-        self.scan = ttk.Button(main, text="一键搜索本地音箱", command=self.search, style="Exit.TButton")
-        self.scan.pack(fill="x", pady=(0, 7))
-        self.scan.state(["disabled"])
-        tk.Label(main, textvariable=self.status, bg=BG, fg=DIM, anchor="w",
-                 font=(FONT, 9), wraplength=410).pack(fill="x", pady=(0, 8))
-        list_area = tk.Frame(main, bg=BG)
-        list_area.pack(fill="both", expand=True)
-        self.list_canvas = tk.Canvas(list_area, bg=BG, height=47, highlightthickness=0)
-        self.list_canvas.pack(side="left", fill="both", expand=True)
-        self.list_scroll = ttk.Scrollbar(list_area, orient="vertical", command=self.list_canvas.yview)
-        self.list_canvas.configure(yscrollcommand=self.list_scroll.set)
-        self.speaker_list = tk.Frame(self.list_canvas, bg=BG)
-        list_window = self.list_canvas.create_window((0, 0), window=self.speaker_list, anchor="nw")
-        self.speaker_list.bind("<Configure>", lambda _: self.list_canvas.configure(scrollregion=self.list_canvas.bbox("all")))
-        self.list_canvas.bind("<Configure>", lambda event: self.list_canvas.itemconfigure(list_window, width=event.width))
-        self.render_devices()
-
-        actions = tk.Frame(main, bg=BG)
-        actions.pack(fill="x", pady=(9, 0))
-        self.play = ttk.Button(actions, text="AP2 直推", command=self.start, style="Play.TButton")
-        self.play.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        self.play.state(["disabled"])
-        self.exit = ttk.Button(actions, width=11, text="退出", command=self.exit_app, style="Exit.TButton")
-        self.exit.pack(side="right")
-        self.show_count()
-        self.refresh_levels()
-        self.watch_network()
-        root.update_idletasks()
-        width = max(452, root.winfo_reqwidth())
-        root.geometry(f"{width}x{max(260, root.winfo_reqheight())}")
-        root.minsize(405, 260)
-        root.after(25, self.poll)
-
-    def render_devices(self):
-        self.rows.clear()
-        self.choice_vars.clear()
-        for widget in self.speaker_list.winfo_children():
-            widget.destroy()
-        for speaker in self.catalog.devices:
-            host = speaker.host
-            row = tk.Frame(self.speaker_list, bg=ROW, padx=11, pady=6)
-            row.pack(fill="x", pady=(0, 5))
-            row.columnconfigure(2, weight=1)
-            choice = tk.BooleanVar(value=self.selection.get(speaker.identifier, False))
-            check = ttk.Checkbutton(row, variable=choice, style="Speaker.TCheckbutton",
-                                    command=lambda identity=speaker.identifier: self.choice_changed(identity))
-            check.grid(row=0, column=0, padx=(0, 8))
-            self.choice_vars[speaker.identifier] = (choice, check)
-            profile = self.profiles.get(speaker.identifier, {})
-            name = (profile.get("name") if isinstance(profile, dict) else None) or speaker.name
-            tk.Label(row, text=name, bg=ROW, fg=INK, font=(FONT, 10),
-                     anchor="w", justify="left", wraplength=122, width=13).grid(
-                         row=0, column=1, sticky="w", padx=(0, 9))
-            label = tk.StringVar(value="—")
-            value = tk.DoubleVar()
-            slider = VolumeSlider(row, variable=value,
-                                  command=lambda amount, host=host: self.adjust(host, amount))
-            slider.grid(row=0, column=2, sticky="ew")
-            tk.Label(row, textvariable=label, bg=ROW, fg=INK,
-                     font=("Segoe UI", 10, "bold"), anchor="e", width=5).grid(
-                         row=0, column=3, sticky="e", padx=(6, 0))
-            self.rows[host] = (label, value, slider)
-            for widget in row.winfo_children():
-                widget.bind("<MouseWheel>", self.scroll_devices)
-            row.bind("<MouseWheel>", self.scroll_devices)
-
-        if not self.rows:
-            tk.Label(self.speaker_list, text="尚未发现当前网络的音箱", bg=ROW, fg=DIM,
-                     font=(FONT, 10), pady=14).pack(fill="x")
-        self.root.update_idletasks()
-        content_height = self.speaker_list.winfo_reqheight()
-        children = self.speaker_list.winfo_children()
-        first_six = children[5].winfo_y() + children[5].winfo_height() + 5 if len(self.rows) > 6 else content_height
-        visible_height = min(6 * 56, max(47, first_six))
-        self.list_canvas.configure(height=visible_height)
-        if content_height > visible_height:
-            self.list_scroll.pack(side="right", fill="y")
-        else:
-            self.list_scroll.pack_forget()
-        self.root.update_idletasks()
-        width = max(452, self.root.winfo_width(), self.root.winfo_reqwidth())
-        self.root.geometry(f"{width}x{max(260, self.root.winfo_reqheight())}")
-        logging.info("Panel rendered: rows=%d selected=%d", len(self.rows), len(self.selected_speakers()))
-
-    def scroll_devices(self, event):
-        if self.speaker_list.winfo_reqheight() > self.list_canvas.winfo_height():
-            self.list_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
-        return "break"
-
-    def configure_styles(self):
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        style.configure("Play.TButton", font=(FONT, 10, "bold"), foreground=GREEN_INK,
-                        background=GREEN, bordercolor=GREEN, darkcolor=GREEN,
-                        lightcolor=GREEN, padding=(14, 8))
-        style.map("Play.TButton", foreground=[("disabled", "#D2F7E7")],
-                  background=[("disabled", "#24604D"), ("active", "#7DEEBE")],
-                  bordercolor=[("disabled", "#24604D")])
-        style.configure("Exit.TButton", font=(FONT, 10), foreground=INK,
-                        background=CARD, bordercolor="#354958", darkcolor=CARD,
-                        lightcolor=CARD, padding=(11, 8))
-        style.map("Exit.TButton", foreground=[("disabled", FAINT)],
-                  background=[("active", "#304657")])
-        style.configure("Speaker.TCheckbutton", background=ROW, foreground=GREEN,
-                        indicatorbackground=BG, indicatorforeground=GREEN)
-        style.map("Speaker.TCheckbutton", background=[("active", ROW)],
-                  indicatorbackground=[("selected", GREEN), ("disabled", ROW)])
+        self.build_panel()
+        if self.dependencies is not None:
+            self.dependencies.check()
 
     def watch_network(self):
         stop = self.monitor_stop
@@ -235,6 +105,13 @@ class Window:
                     previous = key
                 stop.wait(2)
         threading.Thread(target=watch, name="network-monitor", daemon=True).start()
+
+    def report_ui_error(self, kind, error, traceback):
+        logging.error("Panel callback failed", exc_info=(kind, error, traceback))
+        self.discovery_issue = str(error)
+        if not self.closing:
+            self.status.set(f"界面操作未完成：{error}")
+            self.update_play_state()
 
     def remember_balance(self):
         try:
@@ -263,7 +140,7 @@ class Window:
         self.preferences_issue = str(error)
         logging.error("Could not save speaker preferences: %s", error)
         self.status.set(f"设置未保存：{error}")
-        self.play.state(["disabled"])
+        self.update_play_state()
 
     def save_preferences(self):
         if self.save_after is not None:
@@ -292,11 +169,72 @@ class Window:
         return tuple(speaker for speaker in self.catalog.devices if self.selection.get(speaker.identifier, False))
 
     def update_play_state(self):
-        available = (not self.closing and not self.scanning and not self.stopping
-                     and not (self.thread and self.thread.is_alive())
-                     and not self.preferences_failed and self.catalog.can_play(self.network_info)
-                     and 1 <= len(self.selected_speakers()) <= 8)
-        self.play.state(["!disabled"] if available else ["disabled"])
+        busy = self.player is not None or self.thread is not None
+        dependencies = getattr(self, "dependencies", None)
+        if dependencies is not None:
+            dependencies.enable(not (self.closing or self.stopping or self.scanning or busy))
+        selected = len(self.selected_speakers())
+        available = (not self.preferences_failed and not getattr(self, "restore_pending", False)
+                     and (dependencies is None or dependencies.ready)
+                     and self.catalog.can_play(self.network_info) and 1 <= selected <= 8)
+        error = self.preferences_failed or bool(getattr(self, "playback_issue", "")) or bool(getattr(self, "discovery_issue", ""))
+        style = "Play.TButton"
+        if self.closing:
+            phase, text, enabled = "正在退出", "正在退出…", False
+        elif self.stopping:
+            phase, text, enabled = "正在停止", "正在停止…", False
+        elif self.scanning:
+            phase, text, enabled = "正在搜索", "正在搜索…", False
+        elif busy:
+            phase, text, enabled = (("播放中", "停止播放", True) if self.playing
+                                     else ("正在连接", "取消连接", True))
+            style = "Stop.TButton"
+        else:
+            phase = ("需要处理" if error else "等待选择" if not 1 <= selected <= 8
+                     else "就绪")
+            text, enabled = "重试播放" if getattr(self, "playback_issue", "") else "开始播放", available
+        scan_disabled = self.closing or self.stopping or self.scanning or (busy and not self.playing)
+        hint = "停止后可调整选择" if busy or self.stopping else "勾选 1–8 台"
+        scan_text = "停止并搜索" if busy and self.playing else "搜索中…" if self.scanning else "搜索音箱"
+        if self.preferences_failed:
+            message = "设置未保存：" + getattr(self, "preferences_issue", "请检查设备档案。")
+            if self.status.get() != message:
+                self.status.set(message)
+        presentation = (phase, text, enabled, style, scan_disabled, scan_text, hint, error)
+        if getattr(self, "_presentation", None) == presentation:
+            return
+        self._presentation = presentation
+        self.play.configure(text=text, style=style)
+        self.play.state(["!disabled"] if enabled else ["disabled"])
+        self.scan.configure(text=scan_text)
+        self.scan.state(["disabled"] if scan_disabled else ["!disabled"])
+        if hasattr(self, "phase_badge"):
+            self.phase_badge.configure(text=phase, fg=WARNING if error else GREEN if self.playing else DIM,
+                                       bg="#30241F" if error else "#20372D" if self.playing else CARD)
+            self.status_label.configure(fg=WARNING if error else DIM)
+            self.selection_hint.configure(text=hint)
+
+    def primary_action(self):
+        if self.closing or self.stopping or self.scanning:
+            return
+        if self.player is not None or self.thread is not None:
+            self.stop_playback()
+        else:
+            self.start()
+
+    def stop_playback(self):
+        if self.closing or self.stopping or (self.player is None and self.thread is None):
+            return
+        self.remember_balance()
+        self.save_preferences()
+        self.pending_scan = None
+        self.requested_ids = None
+        self.stopping = True
+        self.status.set("正在停止投放，恢复电脑声音…")
+        if self.player is not None:
+            self.player.stop.set()
+        self.update_play_state()
+        self.refresh_levels()
 
     def apply_selection(self):
         from engine import SpeakerMix
@@ -311,7 +249,7 @@ class Window:
         self.update_play_state()
 
     def choice_changed(self, identifier, selected=None):
-        if self.closing or self.stopping or self.scanning or (self.thread and self.thread.is_alive()):
+        if self.closing or self.stopping or self.scanning or self.thread is not None or self.player is not None:
             return
         if identifier not in {speaker.identifier for speaker in self.catalog.devices}:
             return
@@ -328,7 +266,7 @@ class Window:
             count = len(self.selected_speakers())
             self.status.set("请勾选参与播放的音箱。" if not count else
                             "一次最多选择 8 台，请取消多余勾选。" if count > 8 else
-                            f"已选择 {count} 台，点击 AP2 直推开始播放。")
+                            f"已选择 {count} 台，点击“开始播放”投放电脑声音。")
 
     def clear_devices(self, network):
         self.remember_balance()
@@ -349,6 +287,7 @@ class Window:
                 and network.fingerprint == self.network_info.fingerprint):
             return
         self.network_info = network
+        self.discovery_issue = ""
         self.requested_ids = None
         logging.info("Network changed: active_interfaces=%d; old discovery invalidated",
                      len(network.addresses) if network else 0)
@@ -361,10 +300,14 @@ class Window:
         if self.closing:
             return
         self.pending_scan = (network, auto_start) if network and network.addresses else None
-        if self.thread and self.thread.is_alive():
+        if self.thread is not None or self.player is not None:
+            self.stopping = True
             self.scan.state(["disabled"])
-            self.player.stop.set()
+            if self.player is not None:
+                self.player.stop.set()
             self.status.set("正在正常停止旧连接并恢复电脑声音…")
+            self.update_play_state()
+            self.refresh_levels()
             return
         if self.stopping:
             return
@@ -377,6 +320,9 @@ class Window:
     def search(self, auto_start=False):
         if self.closing:
             return
+        self.discovery_issue = ""
+        if not auto_start:
+            self.requested_ids = None
         self.clear_devices(self.network_info)
         self.queue_scan(self.network_info, auto_start)
 
@@ -385,9 +331,9 @@ class Window:
         token = self.catalog.begin(network)
         self.scan_stop = stop = threading.Event()
         self.scan.state(["disabled"])
-        self.play.configure(text="正在确认音箱…" if auto_start else "AP2 直推")
-        self.status.set("正在搜索本地 AirPlay 2 音箱…")
-        self.count.set("搜索中…")
+        self.status.set("正在确认所选音箱，请稍候…" if auto_start else "正在搜索当前网络中的音箱…")
+        self.count.set("发现中…")
+        self.update_play_state()
         logging.info("Searching local receivers: generation=%d", token)
         def run():
             from discovery import discover_speakers
@@ -404,7 +350,6 @@ class Window:
             return
         self.scanning = False
         self.scan.state(["!disabled"])
-        self.play.configure(text="AP2 直推")
         try:
             if error:
                 raise RuntimeError(error)
@@ -426,7 +371,7 @@ class Window:
             self.status.set("未发现本地音箱，请确认处于同一局域网且已开启 AirPlay。" if not self.rows else
                             "请勾选参与播放的音箱。" if not selected else
                             "一次最多选择 8 台，请取消多余勾选。" if selected > 8 else
-                            f"已选择 {selected} 台，点击 AP2 直推开始播放。")
+                            f"已选择 {selected} 台，点击“开始播放”投放电脑声音。")
             if self.save_preferences():
                 self.update_play_state()
                 if auto_start and 1 <= selected <= 8:
@@ -439,30 +384,61 @@ class Window:
             self.show_count()
             self.play.state(["disabled"])
             self.status.set(f"搜索未完成：{exc}")
+            self.discovery_issue = str(exc)
+            self.update_play_state()
 
     def show_count(self, online=None):
         total, selected = len(self.rows), len(self.selected_speakers())
-        self.count.set(f"已选 {selected}/{total} 台" if online is None else f"{online}/{selected} 台播放")
+        self.count.set(f"发现 {total} 台 · 已选 {selected} 台" if online is None else f"发现 {total} 台 · 正在播放 {online} 台")
 
     def refresh_levels(self):
         master, gains = self.mix.snapshot()
         playing = self.playing and not self.closing
-        adjustable = playing and not master.muted and master.scalar > 0
-        selection_locked = self.closing or self.scanning or self.stopping or (self.thread and self.thread.is_alive())
+        adjustable = playing and not self.stopping and not master.muted and master.scalar > 0
+        selection_locked = self.closing or self.scanning or self.stopping or self.thread is not None or self.player is not None
         for choice, check in self.choice_vars.values():
             check.state(["disabled"] if selection_locked else ["!disabled"])
         self.refreshing_levels = True
         try:
             for host, (label, value, slider) in self.rows.items():
                 amount = gains.get(host, 0) * 100 if playing else 0
-                value.set(amount)
-                label.set(f"{round(amount)}%" if playing and host in gains else "—")
+                if abs(float(value.get() or 0) - amount) > 1e-6:
+                    value.set(amount)
+                text = percent_text(amount / 100, fine=True) if playing and host in gains else "—"
+                if label.get() != text:
+                    label.set(text)
                 slider.state(["!disabled"] if adjustable and host in gains else ["disabled"])
+            self.refresh_card_surfaces(playing, gains)
+            if hasattr(self, "system_hint"):
+                hint = ("系统已静音 · 取消静音后保留各台比例" if master.muted else
+                        f"系统音量 {percent_text(master.scalar)} · 所有音箱按比例同步") if playing else "开始播放后可调节音量 · 比例自动保存"
+                if self.system_hint.get() != hint:
+                    self.system_hint.set(hint)
         finally:
             self.refreshing_levels = False
 
+    def refresh_card_surfaces(self, playing, gains):
+        if not hasattr(self, "card_widgets"):
+            return
+        if not hasattr(self, "_card_states"):
+            self._card_states = {}
+        for host, (row, name, badge, value, check, identity) in self.card_widgets.items():
+            selected = self.selection.get(identity, False)
+            state = ("停止中" if self.stopping else "播放中") if playing and host in gains else "已选择" if selected else "未参与"
+            surface = SELECTED if selected else MUTED
+            key = (id(row), selected, state)
+            if self._card_states.get(host) == key:
+                continue
+            self._card_states[host] = key
+            row.configure(bg=surface, highlightbackground="#35564D" if selected else LINE)
+            name.configure(bg=surface, fg=INK if selected else FAINT)
+            badge.configure(bg=surface, fg=GREEN if selected else FAINT, text=state)
+            value.configure(bg=surface, fg=INK if selected else FAINT)
+            check.set_surface(surface)
+            self.rows[host][2].configure(bg=surface)
+
     def adjust(self, host, amount):
-        if not self.playing or self.closing or self.refreshing_levels:
+        if not self.playing or self.closing or self.stopping or self.refreshing_levels:
             return
         self.mix.set_speaker_percent(host, float(amount))
         self.remember_balance()
@@ -470,12 +446,18 @@ class Window:
         self.refresh_levels()
 
     def start(self):
-        if self.closing or self.scanning or self.stopping or (self.thread and self.thread.is_alive()):
+        if self.closing or self.scanning or self.stopping or self.thread is not None or self.player is not None:
+            return
+        if self.preferences_failed or getattr(self, "restore_pending", False):
+            return
+        dependencies = getattr(self, "dependencies", None)
+        if dependencies is not None and not dependencies.ready:
             return
         devices = self.selected_speakers()
         if not 1 <= len(devices) <= 8:
             return
         self.requested_ids = frozenset(speaker.identifier for speaker in devices)
+        self.playback_issue = ""
         # Reconfirm every endpoint before connecting, even on the same SSID.
         self.search(auto_start=True)
 
@@ -483,17 +465,17 @@ class Window:
         from engine import Player
 
         if (self.closing or self.stopping or self.scanning
-                or (self.thread and self.thread.is_alive())
+                or self.thread is not None or self.player is not None
                 or not self.catalog.can_play(network)
                 or not self.catalog.can_play(self.network_info)
-                or self.preferences_failed or not 1 <= len(self.settings.hosts) <= 8):
+                or self.preferences_failed or getattr(self, "restore_pending", False)
+                or not 1 <= len(self.settings.hosts) <= 8):
             return
-        self.play.configure(text="正在连接…")
-        self.play.state(["disabled"])
         self.status.set("正在连接本次搜索到的音箱…")
         self.player = Player(self.settings, self.state_dir, self.emit, self.mix, network)
         self.thread = threading.Thread(target=self.player.run, name="playback")
         self.thread.start()
+        self.update_play_state()
         self.refresh_levels()
 
     def emit(self, event, value):
@@ -547,7 +529,7 @@ class Window:
         self.player = self.thread = None
         self.show_count()
         self.refresh_levels()
-        if self.closing and not issue:
+        if self.closing and not issue and not (self.state_dir / "native-restore.json").exists():
             self.warn_unsaved()
             self.root.destroy()
             return True
@@ -555,29 +537,47 @@ class Window:
         self.closing = False
         self.exit.configure(text="退出")
         self.exit.state(["!disabled"])
-        self.play.configure(text="AP2 直推")
         self.scan.state(["!disabled"])
-        self.update_play_state()
+        self.restore_pending = (self.state_dir / "native-restore.json").exists()
+        self.playback_issue = issue or ("电脑声音尚未恢复，请检查系统输出设备。" if self.restore_pending else "")
         if was_closing:
             self.monitor_stop = threading.Event()
             self.watch_network()
-        if self.pending_scan is not None and not (self.state_dir / "restore.json").exists():
+        if issue:
+            self.pending_scan = None
+            self.status.set(f"播放已停止：{issue}")
+            logging.error("Playback requires attention: %s", issue)
+        elif self.pending_scan is not None and not self.restore_pending:
             network, auto_start = self.pending_scan
             self.pending_scan = None
             self.queue_scan(network, auto_start)
-        elif issue:
-            self.pending_scan = None
-            self.status.set(f"播放已停止：{issue}")
-            if self.root.state() == "withdrawn":
-                self.show_window()
-            messagebox.showerror(APP_NAME, issue, parent=self.root)
+        elif self.restore_pending:
+            self.status.set(self.playback_issue)
         else:
-            self.status.set("已恢复电脑声音。可重新搜索音箱。")
+            self.status.set("声音已回到电脑。可调整音箱选择，或再次开始播放。")
+        self.update_play_state()
 
     def poll(self):
+        changed = False
+        commands = getattr(self, "commands", None)
+        action = commands.drain() if commands is not None else None
+        if action:
+            changed = True
+            logging.info("Windows command received: %s", action)
+            if action == "quit":
+                self.exit_app()
+                if not self.thread or not self.thread.is_alive():
+                    return
+            elif action == "stop":
+                self.stop_playback()
+            elif action == "play":
+                self.start()
+            elif action == "search" and not (self.closing or self.stopping or self.scanning):
+                self.search()
         while True:
             try:
                 event, value = self.events.get_nowait()
+                changed = True
             except Empty:
                 break
             if event == "network":
@@ -590,14 +590,13 @@ class Window:
             elif event == "system-volume":
                 self.refresh_levels()
             elif event == "playing":
-                if (self.closing or not self.catalog.can_play(self.network_info)
+                if (self.closing or self.stopping or not self.catalog.can_play(self.network_info)
                         or self.player is None or self.player.stop.is_set()):
                     if self.player is not None:
                         self.player.stop.set()
                 else:
                     self.playing = True
-                    self.play.configure(text="AP2 播放中")
-                    self.status.set("电脑音频正在全屋播放 · 系统音量等比例同步")
+                    self.status.set("电脑声音正在投放，调节系统音量可按比例控制全部音箱。")
                     self.show_count(value)
                     self.refresh_levels()
             elif event == "stopped":
@@ -608,13 +607,19 @@ class Window:
                 self.play.state(["disabled"])
                 if self.finish_stop(value):
                     return
+        if changed:
+            self.update_play_state()
         self.root.after(25, self.poll)
         if self.tray is not None:
             self.tray.dispatch()
 
 
+def state_path():
+    return Path(os.environ["LOCALAPPDATA"]) / "RoomAudio"
+
+
 def state_dir():
-    folder = Path(os.environ["LOCALAPPDATA"]) / "RoomAudio"
+    folder = state_path()
     folder.mkdir(parents=True, exist_ok=True)
     log = RotatingFileHandler(folder / "room-audio.log", maxBytes=256_000,
                               backupCount=1, encoding="utf-8")
@@ -625,54 +630,83 @@ def state_dir():
 
 def main():
     parser = argparse.ArgumentParser(description=APP_NAME)
-    parser.add_argument("--config", type=Path, default=ROOT / "settings.json")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--report", type=Path, help="write a JSON result for a command-line operation")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="read-only endpoint and dependency check")
     mode.add_argument("--restore", action="store_true", help="restore playback endpoints after an interrupted run")
     mode.add_argument("--discover", action="store_true", help="read-only discovery on the current local network")
+    mode.add_argument("--command", choices=("play", "stop", "search", "quit"),
+                      help="send a Windows named-event command to the running app; no pointer or focus control")
     opts = parser.parse_args()
+    if opts.report is not None and not (opts.check or opts.restore or opts.discover or opts.command):
+        parser.error("--report requires --check, --restore, --discover or --command")
+
+    def report(result):
+        content = json.dumps(result, ensure_ascii=False, indent=2)
+        if opts.report is not None:
+            opts.report.write_text(content + "\n", encoding="utf-8")
+        elif sys.stdout is not None:
+            print(content)
+
+    if opts.command:
+        from app_commands import request_command
+        if not request_command(opts.command):
+            report({"command": opts.command, "request_sent": False})
+            raise RuntimeError("小米全屋播放尚未运行，或当前实例不支持命令控制。")
+        report({"command": opts.command, "request_sent": True})
+        return
     if opts.discover:
         from dataclasses import asdict
         from discovery import current_network, discover_speakers
         network = current_network()
         devices = discover_speakers(network, threading.Event())
-        print(json.dumps({"network": asdict(network), "speakers": [asdict(s) for s in devices]},
-                         ensure_ascii=False, indent=2))
+        report({"network": asdict(network), "speakers": [asdict(s) for s in devices]})
         return
-    from engine import Settings, find_cable, recover
-    from windows_audio import AlreadyRunning, MEDIA_ROLES, SingleInstance, WindowsAudio
+    from engine import CaptureBuffer, Settings, recover
+    from native_capture import NativeCapture
+    from native_route import recover_native
+    from windows_audio import AlreadyRunning, SingleInstance, WindowsAudio
+    frozen = getattr(sys, "frozen", False)
+    config = opts.config or (state_path() if frozen else ROOT) / "settings.json"
+
+    if frozen:
+        # Load the bundled native modules before restoring normal DLL search
+        # paths for system programs and the user-selected FFmpeg.
+        import zeroconf
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
 
     if opts.check:
-        settings = Settings.load(opts.config)
         with WindowsAudio() as win:
-            defaults = [{"role": role, "name": win.default(role).name} for role in (0, 1, 2)]
-            level = win.level(win.default(MEDIA_ROLES[0]).id)
-            print(json.dumps({
-                "wifi": wifi_name(),
-                "receivers": len(settings.hosts),
-                "speaker_names": [settings.speaker_names.get(host) or f"音箱 {i}"
-                                  for i, host in enumerate(settings.hosts, 1)],
-                "speaker_max_db": [settings.receiver_db(host) for host in settings.hosts],
-                "ffmpeg_exists": settings.ffmpeg.is_file(),
-                "render_defaults": defaults,
-                "microphone_default": win.default(flow=1).name,
-                "cable": find_cable(win).name,
-                "current_system_volume": level.percent,
-                "current_system_muted": level.muted,
-            }, ensure_ascii=False, indent=2))
+            capture = NativeCapture(win.default().id, CaptureBuffer())
+            try:
+                capture.start()
+            finally:
+                capture.close()
+            report({"ready": True, "backend": "Windows WASAPI",
+                    "vb_cable_required": False, "ffmpeg_required": False})
         return
 
     try:
         with SingleInstance():
             folder = state_dir()
-            with WindowsAudio() as win:
-                recover(win, folder / "restore.json")
+            journal = folder / "native-restore.json"
+            old_journal = folder / "restore.json"
+            if journal.is_file() or old_journal.is_file():
+                with WindowsAudio() as win:
+                    recover(win, old_journal)
+                    recover_native(win, journal)
             if opts.restore:
-                print("播放输出恢复检查完成。")
+                if opts.report is not None:
+                    report({"restore_pending": journal.exists()})
+                elif sys.stdout is not None:
+                    print("播放输出恢复检查完成。")
                 return
-            settings = Settings.load(opts.config)
+            settings = Settings.load(config, require_ffmpeg=False, search_path=False)
             root = tk.Tk()
             app = Window(root, settings, folder)
+            from app_commands import AppCommands
+            app.commands = AppCommands()
             try:
                 app.tray = TrayIcon(app.show_window, app.exit_app, ICON)
             except OSError:
@@ -689,6 +723,8 @@ def main():
                 finally:
                     if app.tray is not None:
                         app.tray.close()
+                    if app.commands is not None:
+                        app.commands.close()
     except AlreadyRunning:
         if opts.restore or not show_existing():
             raise
@@ -699,7 +735,7 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         logging.exception("RoomAudio failed")
-        if any(arg in ("--check", "--restore", "--discover") for arg in sys.argv):
+        if any(arg in ("--check", "--restore", "--discover", "--command") for arg in sys.argv):
             raise SystemExit(str(error)) from None
         ctypes.windll.user32.MessageBoxW(None, str(error), APP_NAME, 0x10)
         raise SystemExit(1) from None

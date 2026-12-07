@@ -36,6 +36,7 @@ POLICY_IID = Guid("f8679f50-850a-41cf-9c72-430f290290c8")
 FRIENDLY_NAME = PropertyKey(Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14)
 ACTIVE = 1
 RENDER = 0
+CAPTURE = 1
 MEDIA_ROLES = (0, 1)  # Console and Multimedia. The Communications role is distinct.
 
 ole.CoInitializeEx.argtypes = [P, W.DWORD]
@@ -223,15 +224,21 @@ class WindowsAudio:
                 ole.PropVariantClear(C.byref(v))
 
     def render_devices(self):
+        return self._active_devices(RENDER)
+
+    def capture_devices(self):
+        return self._active_devices(CAPTURE)
+
+    def _active_devices(self, flow):
         with Com() as devices:
-            self.enumerator.invoke(3, "枚举播放设备", (C.c_int, W.DWORD, C.POINTER(P)),
-                                   RENDER, ACTIVE, C.byref(devices.ptr))
+            self.enumerator.invoke(3, "枚举音频设备", (C.c_int, W.DWORD, C.POINTER(P)),
+                                   flow, ACTIVE, C.byref(devices.ptr))
             count = W.UINT()
-            devices.invoke(3, "读取播放设备数量", (C.POINTER(W.UINT),), C.byref(count))
+            devices.invoke(3, "读取音频设备数量", (C.POINTER(W.UINT),), C.byref(count))
             result = []
             for i in range(count.value):
                 with Com() as dev:
-                    devices.invoke(4, "选择播放设备", (W.UINT, C.POINTER(P)), i,
+                    devices.invoke(4, "选择音频设备", (W.UINT, C.POINTER(P)), i,
                                    C.byref(dev.ptr))
                     result.append(Endpoint(self._id(dev), self._name(dev)))
             return result
