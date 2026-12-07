@@ -1,14 +1,30 @@
-# 小米全屋播放 · Xiaomi Room Audio
+# 小米全屋播放 · 小米妙播 / 米家音响（非官方）
 
-**把 Windows 的声音送到全屋音箱。** 在电脑上照常看视频、听歌，用 Windows 音量键控制整屋，再用每台音箱的滑杆调好各个房间的音量。
+小米全屋播放（Xiaomi Room Audio）把 Windows 电脑的声音经局域网投放到兼容 AirPlay 2 的音箱。这是独立开发的兼容工具，与小米、米家和 Apple 无隶属关系。
 
-[下载 0.7.0 预览版](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/tag/v0.7.0-preview) · [使用说明](USAGE.md) · [版本说明](CHANGELOG.md) · [本轮验收](docs/VALIDATION-0.7.0.md) · [来源核查](docs/PROVENANCE.md)
+## 换电脑快速安装 · v1.0.0-rc.2 免驱预览
+
+**[下载 Windows x64 安装包（EXE）](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/download/v1.0.0-rc.2/xiaomi-room-audio-1.0.0-rc.2-wasapi-x64-setup.exe)** · [中文使用说明](https://github.com/chinayuli888-hash/xiaomi-room-audio/blob/v1.0.0-rc.2/docs/USAGE-RC2.md) · [预发行版与校验值](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/tag/v1.0.0-rc.2)
+
+安装后，从开始菜单打开「小米全屋播放（免驱试用）」。让电脑和音箱接入同一局域网，点「搜索音箱」，勾选设备后点「开始播放」。点「停止播放」即可恢复电脑声音。
+
+安装要求为 Windows 10 22H2 或更新版本（x64）。安装包自带运行时，采集使用 Windows 原生 WASAPI，无需另装 Python、VB-CABLE 或 FFmpeg。安装包未签名，运行前请核对来源与 SHA-256。
+
+已在 **Windows 10 22H2 x64** 验证安装、启动、静音取音和恢复。Windows 11、真实音箱播放及延迟仍待实测。
+
+![v1.0.0-rc.2 免驱预览程序主窗口](https://raw.githubusercontent.com/chinayuli888-hash/xiaomi-room-audio/v1.0.0-rc.2/docs/room-audio-rc2.png)
+
+上图是 rc.2 的实际程序窗口。Wi-Fi 名称已遮盖，截图时未发现可投放的音箱。
+
+## 0.7.0 源码预览（历史版本）
+
+[下载 0.7.0 源码预览版](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/tag/v0.7.0-preview) · [0.7.0 使用说明](USAGE.md) · [版本说明](CHANGELOG.md) · [0.7.0 验收](docs/VALIDATION-0.7.0.md) · [来源核查](docs/PROVENANCE.md)
 
 **0.7.0 预览版新增参与勾选与比例记忆**：直接在每行选择参与播放的音箱，调好的音量平衡跨重启保留。升级后请重新安装 `requirements.txt` 中的依赖。[历史 0.6.1 预览版](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/tag/v0.6.1-preview) 保留实时搜索等原有功能，未作修改。
 
 ![一台 Windows 电脑通过局域网向三台音箱播放](docs/overview.svg)
 
-## 主要功能
+### 主要功能
 
 | 功能 | 用起来是什么样 |
 | --- | --- |
@@ -27,7 +43,7 @@
 
 上图为旧版界面示例，演示名称与音量，不代表在线会话或 0.7.0 的实际截图。每行参与勾选及滚动列表以 0.7.0 实际界面为准，操作见使用说明。
 
-## 快速上手
+### 源码安装（仅适用于 0.7.0）
 
 1. 准备一台 Windows 10/11 电脑、64 位 Python 3.12（含 Tk）、VB-CABLE 和支持 DirectShow 的 FFmpeg。
 2. 在当前源码目录打开 PowerShell，运行 `py -3.12 -m pip install -r requirements.txt`。复制 `settings.example.json` 为 `settings.json`，设置 FFmpeg 路径或使用 `bin/ffmpeg.exe`；不用填写音箱 IP。
@@ -37,7 +53,7 @@
 
 第一次配置、调整接收音量、切回电脑扬声器等步骤见 [完整使用说明](USAGE.md)。源码预览不附带 Python、FFmpeg 或虚拟声卡驱动。
 
-## 验收与实测范围
+### 历史验收与实测范围
 
 - **0.7.0 验收**：82 项自动化测试通过。真实界面取消 Pro 后，重新扫描只连接两台 Sound；退出重开保留参与勾选与比例。修正 QPC 节拍后的两次受控短测记录到队列丢弃为 0，但 GUI 测试仍有采集丢弃与冷启动欠载，不能宣传零丢帧或无断点。未重新做声学延迟、逐台同步、真实换网或长时测量，见 [完整验收](docs/VALIDATION-0.7.0.md)。
 - **0.6.1 验收**：50 项自动化测试通过；当前网络三台音箱保持三路连接连续 60 秒，并复核了系统音量比例联动和退出恢复。真实切换 Wi-Fi 尚未做现场试验，本次也未重新录音测延迟。采集队列仍有丢弃记录，不能保证零丢帧。详见 [0.6.1 验收摘要](docs/VALIDATION-0.6.1.md)。
@@ -46,8 +62,10 @@
 - **比例联动**：在 0.6，Windows 从 **5% → 10% → 5%**，黑色、Pro、白色三路发送幅度分别对应 **4:5:3 → 8:10:6 → 4:5:3**。这项验证的是发送端幅度。
 - **黑白两台的音量空间**：0.6 可为各台分别设置接收音量上限。将两台 Sound 的设置从 −12 dB 改到 0 dB 后，在同样 20% 滑杆设置下，电脑内麦的扫频录音分别测到约 **+13.1 dB** 和 **+12.6 dB**。其他设备默认仍为 −12 dB，实测配置不会自动套用。
 
-## 支持范围
+### 0.7.0 支持范围
 
-当前是独立开发的 **Windows 0.7.0 预览版**，与小米和 Apple 官方无关。电脑和音箱需在同一局域网；自动发现限定当前活动网卡的 IPv4 子网，列表最多 64 台，一次选择 1–8 台投放，历史播放实测范围是上述三台小米音箱。投放使用 AirPlay 2，不通过 AirDrop 或蓝牙。已有蓝牙设备仍可按 Windows 原来的方式使用。
+在 **Windows 0.7.0 源码预览版**中，电脑和音箱需在同一局域网；自动发现限定当前活动网卡的 IPv4 子网，列表最多 64 台，一次选择 1–8 台投放，历史播放实测范围是上述三台小米音箱。投放使用 AirPlay 2，不通过 AirDrop 或蓝牙。已有蓝牙设备仍可按 Windows 原来的方式使用。
+
+## 许可证与来源
 
 组合发布采用 [GPL-3.0](LICENSE)。第三方原有的 MIT、Apache-2.0 和 BSD 声明均随源码保留；详细的上游版本、改编关系和来源证据见 [来源核查](docs/PROVENANCE.md) 和 [第三方许可说明](THIRD_PARTY.md)。
