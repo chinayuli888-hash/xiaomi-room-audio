@@ -2,15 +2,17 @@
 
 小米全屋播放（Xiaomi Room Audio）把 Windows 电脑的声音经局域网投放到兼容 AirPlay 2 的音箱。这是独立开发的兼容工具，与小米、米家和 Apple 无隶属关系。
 
-## 换电脑快速安装 · v1.0.0-rc.2 免驱预览
+## 换电脑快速安装 · v1.0.0-rc.3 免驱预览
 
-**[下载 Windows x64 安装包（EXE）](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/download/v1.0.0-rc.2/xiaomi-room-audio-1.0.0-rc.2-wasapi-x64-setup.exe)** · [中文使用说明](https://github.com/chinayuli888-hash/xiaomi-room-audio/blob/v1.0.0-rc.2/docs/USAGE-RC2.md) · [预发行版与校验值](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/tag/v1.0.0-rc.2)
+**[下载 Windows x64 安装包（EXE）](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/download/v1.0.0-rc.3/xiaomi-room-audio-1.0.0-rc.3-wasapi-x64-setup.exe)** · [中文使用说明](https://github.com/chinayuli888-hash/xiaomi-room-audio/blob/v1.0.0-rc.3/USAGE.md) · [预发行版与校验值](https://github.com/chinayuli888-hash/xiaomi-room-audio/releases/tag/v1.0.0-rc.3)
 
-安装后，从开始菜单打开「小米全屋播放（免驱试用）」。让电脑和音箱接入同一局域网，点「搜索音箱」，勾选设备后点「开始播放」。点「停止播放」即可恢复电脑声音。
+升级前，先在旧版窗口或托盘点「退出」。安装后，从开始菜单打开「小米全屋播放（免驱试用）」。让电脑和音箱接入同一局域网，点「搜索音箱」，勾选设备后点「开始播放」。
+
+电脑连续 **60 秒**没有有效音频时，应用会自动结束投放、释放音箱并恢复电脑声音。需要立即结束时，点「停止播放」。
 
 安装要求为 Windows 10 22H2 或更新版本（x64）。安装包自带运行时，采集使用 Windows 原生 WASAPI，无需另装 Python、VB-CABLE 或 FFmpeg。安装包未签名，运行前请核对来源与 SHA-256。
 
-已在 **Windows 10 22H2 x64** 验证安装、启动、静音取音和恢复。Windows 11、真实音箱播放及延迟仍待实测。
+已在 **Windows 10 22H2 x64** 验证安装、启动和静音取音。单台真实音箱在自动停播后确认退出请求（RTSP 200），Windows 恢复原音量与静音状态。Windows 11、声学延迟，以及退出后的小爱语音和米家控制仍待实测。[本版验收记录](https://github.com/chinayuli888-hash/xiaomi-room-audio/blob/v1.0.0-rc.3/docs/VALIDATION-RC3.md)
 
 ![v1.0.0-rc.2 免驱预览程序主窗口](https://raw.githubusercontent.com/chinayuli888-hash/xiaomi-room-audio/v1.0.0-rc.2/docs/room-audio-rc2.png)
 
