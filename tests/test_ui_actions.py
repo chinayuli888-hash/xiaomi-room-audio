@@ -119,6 +119,33 @@ class UiActionTests(unittest.TestCase):
         self.assertEqual(app.play.options.get("text"), "开始播放")
         app.launch_scan.assert_not_called()
 
+    def test_idle_release_keeps_window_and_selection_ready_for_manual_start(self):
+        self.live_player()
+        app = self.app
+        app.player.idle_stopped = True
+        selection = dict(app.selection)
+        app.thread.alive = False
+        app.playing = False
+        app.finish_stop(None)
+        self.assertIn("已释放音箱", app.status.get())
+        self.assertEqual(app.selection, selection)
+        self.assertFalse(app.root.destroyed)
+        self.assertFalse(app.play.disabled)
+
+    def test_exit_cannot_discard_pending_release_warning_after_worker_returns(self):
+        self.live_player()
+        app = self.app
+        app.player.idle_stopped = True
+        app.thread.alive = False
+        app.events.put(("stopped", "未确认清理完成"))
+        app.commands = Mock()
+        app.commands.drain.return_value = "quit"
+        with self.assertLogs("root", level="ERROR"):
+            app.poll()
+        self.assertFalse(app.root.destroyed)
+        self.assertIn("未确认清理完成", app.status.get())
+        self.assertNotIn("已释放音箱", app.status.get())
+
     def test_stopped_event_waits_for_actual_worker_return_before_restart(self):
         self.live_player()
         app = self.app

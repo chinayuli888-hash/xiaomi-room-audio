@@ -13,9 +13,11 @@ This module is the multi-receiver layer over `AirPlay2Session`; live three-way
 acoustic alignment is measured once the other receivers are released for testing.
 """
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -24,6 +26,9 @@ import numpy as np
 from . import audio
 from .chacha import AudioCipher
 from .session import AirPlay2Session
+
+
+log = logging.getLogger(__name__)
 
 
 # Per-member reconnect policy. A member flagged unhealthy for DEAD_AFTER seconds
@@ -97,6 +102,8 @@ class AirPlay2Group:
             s = m.session
             try:
                 s.pair_transient()
+                if stop_event is not None and stop_event.is_set():
+                    break
                 s.setup()
                 m.cipher = AudioCipher(s._audio_key)
             except Exception as e:  # keep other receivers alive
@@ -125,6 +132,8 @@ class AirPlay2Group:
                 self._inspect(m)
 
     def _inspect(self, m: GroupMember) -> None:
+        if self._stop_event.is_set():
+            return
         now = time.monotonic()
         if m.session.is_alive(DEAD_AFTER):
             m.down_since = None
@@ -152,6 +161,8 @@ class AirPlay2Group:
                     m.last_error = ""
                     m.down_since = None
                     return
+                except InterruptedError:
+                    return
                 except Exception as e:  # noqa: BLE001 - recorded per member
                     m.last_error = f"{type(e).__name__}: {e}"
                     m.session.stats.events.append(
@@ -172,16 +183,26 @@ class AirPlay2Group:
             old.teardown()
         except Exception:
             pass
+        if self._stop_event.is_set():
+            raise InterruptedError("AirPlay group stopped")
         sess = self._new_session(m.device)
-        sess.pair_transient()
-        sess.setup()
-        cipher = AudioCipher(sess._audio_key)
-        with m.lock:
-            m.session = sess
-            m.cipher = cipher
-            m.seq = 0
-            m.packet_log = []
-            m.send_times = []
+        try:
+            sess.pair_transient()
+            if self._stop_event.is_set():
+                raise InterruptedError("AirPlay group stopped")
+            sess.setup()
+            cipher = AudioCipher(sess._audio_key)
+            with m.lock:
+                if self._stop_event.is_set():
+                    raise InterruptedError("AirPlay group stopped")
+                m.session = sess
+                m.cipher = cipher
+                m.seq = 0
+                m.packet_log = []
+                m.send_times = []
+        except Exception:
+            sess.teardown()
+            raise
         # Re-join the shared monotonic timeline with a fresh sync thread.
         if self._get_rtptime is not None:
             t = threading.Thread(
@@ -341,6 +362,8 @@ class AirPlay2Group:
                                                     lateness * 1000)
             self.live_stats["late_over_packet"] += int(lateness > period)
             chunk = provider()
+            if stop_event.is_set():
+                break
             provided_at = time.perf_counter()
             self.live_stats["max_provider_ms"] = max(self.live_stats["max_provider_ms"],
                                                     (provided_at - cycle_start) * 1000)
@@ -360,6 +383,8 @@ class AirPlay2Group:
             encoded = {}
             marker = (i == 0)
             for m in list(self.members):
+                if stop_event.is_set():
+                    break
                 with m.lock:
                     s = m.session
                     cipher = m.cipher
@@ -382,6 +407,8 @@ class AirPlay2Group:
                                           rtptime=rtptime, ssrc=s.session_id)
                 aad = header[4:12]
                 wire = header + cipher.encrypt(encoded[key], aad)
+                if stop_event.is_set():
+                    break
                 t0 = time.perf_counter()
                 try:
                     s._sock_audio.sendto(wire, (s.host, s.stats.data_port))
@@ -445,8 +472,26 @@ class AirPlay2Group:
         return out
 
     def teardown_all(self) -> None:
-        for m in self.members:
-            try:
-                m.session.teardown()
-            except Exception:
-                pass
+        """Close all members and raise if any attempted release is unconfirmed."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if not self.members:
+            return
+        confirmed = unconfirmed = 0
+        with ThreadPoolExecutor(max_workers=len(self.members)) as pool:
+            pending = []
+            for member in self.members:
+                with member.lock:
+                    pending.append(pool.submit(member.session.teardown))
+            for result in pending:
+                try:
+                    released = result.result()
+                except Exception:
+                    released = False
+                if released is True:
+                    confirmed += 1
+                elif released is False:
+                    unconfirmed += 1
+        log.info("AirPlay session release: confirmed=%d unconfirmed=%d", confirmed, unconfirmed)
+        if unconfirmed:
+            raise RuntimeError(f"有 {unconfirmed} 台音箱未确认退出投放，请在音箱或米家结束当前播放。")

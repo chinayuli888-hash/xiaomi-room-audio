@@ -505,7 +505,7 @@ class Window(PanelLayout):
         self.scan_stop.set()
         self.monitor_stop.set()
         self.catalog.invalidate()
-        if not self.thread or not self.thread.is_alive():
+        if self.thread is None:
             self.warn_unsaved()
             self.root.destroy()
             return
@@ -525,6 +525,7 @@ class Window(PanelLayout):
         if self.thread and self.thread.is_alive():
             self.root.after(50, lambda: self.finish_stop(issue))
             return
+        idle_stopped = getattr(self.player, "idle_stopped", False)
         self.stopping = False
         self.player = self.thread = None
         self.show_count()
@@ -553,6 +554,9 @@ class Window(PanelLayout):
             self.queue_scan(network, auto_start)
         elif self.restore_pending:
             self.status.set(self.playback_issue)
+        elif idle_stopped:
+            from engine import IDLE_RELEASE_SECONDS
+            self.status.set(f"{IDLE_RELEASE_SECONDS} 秒未检测到音频，已释放音箱。电脑声音已恢复。")
         else:
             self.status.set("声音已回到电脑。可调整音箱选择，或再次开始播放。")
         self.update_play_state()
@@ -566,7 +570,7 @@ class Window(PanelLayout):
             logging.info("Windows command received: %s", action)
             if action == "quit":
                 self.exit_app()
-                if not self.thread or not self.thread.is_alive():
+                if self.thread is None:
                     return
             elif action == "stop":
                 self.stop_playback()

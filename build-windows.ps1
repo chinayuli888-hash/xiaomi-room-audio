@@ -58,7 +58,7 @@ try {
     Invoke-Checked $builder @('-I','tools/stage_windows.py',$stage,$removeList,$nsisLicense)
     $out = Join-Path $BuildRoot 'release'
     New-Item -ItemType Directory -Path $out | Out-Null
-    $package = Join-Path $out 'xiaomi-room-audio-1.0.0-rc.2-wasapi-x64-setup.exe'
+    $package = Join-Path $out 'xiaomi-room-audio-1.0.0-rc.3-wasapi-x64-setup.exe'
     Invoke-Checked $NsisCompiler @('/INPUTCHARSET','UTF8',
         "/DSTAGE_DIR=$stage","/DOUTPUT_EXE=$package","/DREMOVE_LIST=$removeList",'installer\room-audio.nsi')
     Get-FileHash -Algorithm SHA256 -LiteralPath $package

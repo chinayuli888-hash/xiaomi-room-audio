@@ -80,6 +80,10 @@ class AirPlay2Session:
         self._event_sock: Optional[socket.socket] = None
         self._threads: list[threading.Thread] = []
         self._stop = threading.Event()
+        self._session_setup_attempted = False
+        self._teardown_lock = threading.Lock()
+        self._teardown_done = False
+        self._teardown_confirmed: Optional[bool] = None
         self._event_hap: Optional[HAPSession] = None
         # Retransmit backlog (RAOP 0x55 request -> 0xD6 reply), matched to
         # pyatv/cpp/saundo: keep the last N audio packets per session.
@@ -237,6 +241,8 @@ class AirPlay2Session:
             "sourceVersion": "690.7.1",
             "statsCollectionEnabled": False,
         }
+        # A receiver may accept SETUP even if the reply never reaches us.
+        self._session_setup_attempted = True
         r = self.conn.request(
             "SETUP", f"rtsp://{self.conn.local_ip}/{self.session_id}",
             headers={"X-Apple-StreamID": "1"},
@@ -541,12 +547,15 @@ class AirPlay2Session:
         while not self._stop.is_set():
             try:
                 resp = self.conn.request("POST", "/feedback", protocol="RTSP/1.0",
-                                         body=b"", allow_error=True)
+                                         allow_error=True, timeout=1.5,
+                                         cancel_event=self._stop)
                 if 200 <= resp.code < 300:
                     self.mark_healthy()
                 else:
                     self.stats.last_error = f"feedback {resp.code}"
                     self.stats.events.append(f"feedback suspect: {resp.code}")
+            except InterruptedError:
+                break
             except Exception as e:
                 self.stats.last_error = f"feedback warn: {e}"
                 self.stats.events.append(f"feedback warn: {e}")
@@ -555,26 +564,41 @@ class AirPlay2Session:
     def feedback(self) -> None:
         try:
             self.conn.request("POST", "/feedback", protocol="RTSP/1.0",
-                              body=b"", allow_error=True)
+                              allow_error=True, timeout=1.5, cancel_event=self._stop)
+        except InterruptedError:
+            pass
         except Exception as e:
             self.stats.events.append(f"feedback warn: {e}")
 
-    def teardown(self) -> None:
+    def teardown(self) -> Optional[bool]:
+        """Return True for confirmed release, False for unconfirmed, None before SETUP."""
         self._stop.set()
-        try:
-            if self.conn.sock is not None:
-                self.conn.sock.settimeout(1.5)  # do not block exit on teardown reply
-                self.conn.request(
-                    "TEARDOWN", f"rtsp://{self.conn.local_ip}/{self.session_id}",
-                    allow_error=True)
-        except Exception as e:
-            self.stats.events.append(f"teardown warn: {e}")
-        finally:
-            for s in (self._sock_audio, self._sock_control,
-                      self._sock_timing, self._event_sock):
-                if s is not None:
-                    try:
-                        s.close()
-                    except OSError:
-                        pass
-            self.conn.close()
+        with self._teardown_lock:
+            if self._teardown_done:
+                return self._teardown_confirmed
+            try:
+                if self._session_setup_attempted:
+                    self._teardown_confirmed = False
+                    if self.conn.sock is None:
+                        raise ConnectionError("RTSP connection is closed before TEARDOWN")
+                    # An empty dictionary requests full-session teardown. Some
+                    # receivers can acknowledge a bodyless request without releasing.
+                    resp = self.conn.request(
+                        "TEARDOWN", f"rtsp://{self.conn.local_ip}/{self.session_id}",
+                        body=plistlib.dumps({}, fmt=plistlib.FMT_BINARY),
+                        content_type="application/x-apple-binary-plist",
+                        allow_error=True, timeout=3.0, require_cseq=True)
+                    self._teardown_confirmed = 200 <= resp.code < 300
+                    self.stats.events.append(f"TEARDOWN -> {resp.code}")
+            except Exception as e:
+                self.stats.events.append(f"teardown warn: {e}")
+            finally:
+                for sock in (self._sock_audio, self._sock_control, self._sock_timing,
+                             self._event_sock, self.conn):
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                self._teardown_done = True
+            return self._teardown_confirmed

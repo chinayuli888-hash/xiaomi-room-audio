@@ -1,5 +1,4 @@
 """Audio routing, PCM gain and AirPlay 2 lifecycle for the Windows app."""
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import ipaddress
 import json
@@ -8,7 +7,6 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from types import MappingProxyType
@@ -27,6 +25,9 @@ CABLE_NAME = "CABLE Input (VB-Audio Virtual Cable)"
 CAPTURE_NAME = "CABLE Output (VB-Audio Virtual Cable)"
 FRAME_BYTES = audio.FRAMES_PER_PACKET * audio.CHANNELS * 2
 MAX_QUEUE = 15 * FRAME_BYTES   # At most ~120 ms of PCM waiting for the sender.
+IDLE_RELEASE_SECONDS = 60
+# Tolerate noise and dither below about -66 dBFS without losing quiet music.
+SIGNAL_PEAK = 16
 log = logging.getLogger(__name__)
 
 
@@ -471,12 +472,28 @@ class AudioControl:
             return dict(self._stats)
 
 
+class PlaybackIdle:
+    """Track time since the start of streaming or the last valid audio signal."""
+
+    def __init__(self, clock=time.perf_counter):
+        self.clock = clock
+        self.last_signal = clock()
+
+    def expired(self, pcm):
+        now = self.clock()
+        if (pcm is not None and pcm.size == FRAME_BYTES // 2
+                and (pcm.max() >= SIGNAL_PEAK or pcm.min() <= -SIGNAL_PEAK)):
+            self.last_signal = now
+        return now - self.last_signal >= IDLE_RELEASE_SECONDS
+
+
 class Player:
     def __init__(self, settings, state_dir, emit, mix, network=None):
         self.settings, self.state_dir, self.emit = settings, state_dir, emit
         self.mix = mix
         self.network = network
         self.stop = threading.Event()
+        self.idle_stopped = False
 
     def check_network(self):
         if self.network is not None:
@@ -561,9 +578,16 @@ class Player:
                              "receiver_max_db=%s", online, audio.LATENCY_LOW, control.level.percent,
                              control.level.muted, list(receiver_levels.values()))
 
+                    idle = PlaybackIdle()
+
                     def provider():
                         control.check()
-                        return capture.read()
+                        pcm = capture.read()
+                        if not self.stop.is_set() and idle.expired(pcm):
+                            self.idle_stopped = True
+                            self.stop.set()
+                            log.info("Stopping playback after %d seconds without audio", IDLE_RELEASE_SECONDS)
+                        return pcm
 
                     group.stream_live(provider, self.stop, record_log=False,
                                       speaker_gains=self.mix.gains)
@@ -583,13 +607,12 @@ class Player:
             log.exception("Playback stopped")
         finally:
             if group is not None:
-                # Each member requests TEARDOWN independently, including partial setup.
                 try:
-                    with ThreadPoolExecutor(max_workers=len(group.members)) as pool:
-                        list(pool.map(lambda member: member.session.teardown(), group.members))
+                    group.teardown_all()
                 except Exception as exc:
                     log.exception("Receiver teardown failed")
-                    issue = issue or str(exc)
+                    warning = f"未能确认所有音箱已释放，请在音箱上结束投放或重启对应音箱。{exc}"
+                    issue = f"{issue}。{warning}" if issue else warning
             if capture is not None:
                 capture_report = capture_report or {"bytes_in": capture.bytes_in,
                                                     "bytes_dropped": capture.bytes_dropped}
